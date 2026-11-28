@@ -6,7 +6,9 @@ set -eu
 : "${APELIN_PREFIX?}"
 # The same script also runs on the GitHub macOS runner at the user's request.
 sra_clang() {
-  if [ "$(uname -s)" = Darwin ]; then
+  # GitHub Actions macOS has xcrun; Apelin's on-device shell exposes
+  # the prepared clang and SDKROOT directly but does not ship xcrun.
+  if [ "$(uname -s)" = Darwin ] && command -v xcrun >/dev/null 2>&1; then
     xcrun --sdk iphoneos clang "$@"
   else
     clang "$@"
@@ -34,8 +36,20 @@ prefs="$stage$APELIN_PREFIX/Library/PreferenceBundles/SRAPreferences.bundle"
 # A11 devices require arm64 even when the roothide package is iphoneos-arm64e.
 lipo -create "$stage/slices/tweak-arm64.dylib" "$stage/slices/tweak-arm64e.dylib" -output "$tweak"
 lipo -create "$stage/slices/preferences-arm64" "$stage/slices/preferences-arm64e" -output "$prefs/SRAPreferences"
-lipo "$tweak" -verify_arch arm64 arm64e
-lipo "$prefs/SRAPreferences" -verify_arch arm64 arm64e
+verify_arches() {
+  input="$1"
+  archs="$(lipo "$input" -archs)"
+  case " $archs " in
+    *" arm64 "*) : ;;
+    *) echo "Missing arm64 slice: $input" >&2; exit 1 ;;
+  esac
+  case " $archs " in
+    *" arm64e "*) : ;;
+    *) echo "Missing arm64e slice: $input" >&2; exit 1 ;;
+  esac
+}
+verify_arches "$tweak"
+verify_arches "$prefs/SRAPreferences"
 ldid -S "$tweak"
 ldid -S "$prefs/SRAPreferences"
 cp Preferences/Info.plist "${prefs:?}/Info.plist"
