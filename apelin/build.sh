@@ -1,12 +1,20 @@
 #!/bin/sh
 set -eu
-: "${APELIN_PACKAGE_DIR:?run through apelin_project_build}"
+# Luros passes LUROS_* variables, the GitHub workflow passes APELIN_*.
+APELIN_PACKAGE_DIR=${APELIN_PACKAGE_DIR:-${LUROS_PACKAGE_DIR:-}}
+APELIN_PROJECT_ROOT=${APELIN_PROJECT_ROOT:-${LUROS_PROJECT_ROOT:-}}
+APELIN_BOOTSTRAP=${APELIN_BOOTSTRAP:-${LUROS_BOOTSTRAP:-}}
+APELIN_ARCHITECTURE=${APELIN_ARCHITECTURE:-${LUROS_ARCHITECTURE:-}}
+APELIN_BUILD_ID=${APELIN_BUILD_ID:-${LUROS_BUILD_ID:-}}
+APELIN_PREFIX=${APELIN_PREFIX-${LUROS_PREFIX-}}
+APELIN_CONFIGURATION=${APELIN_CONFIGURATION:-${LUROS_CONFIGURATION:-debug}}
+: "${APELIN_PACKAGE_DIR:?run through luros_project_build}"
 : "${APELIN_PROJECT_ROOT:?}" "${APELIN_BOOTSTRAP:?}" "${APELIN_ARCHITECTURE:?}"
 : "${APELIN_BUILD_ID:?}" "${TMPDIR:?}" "${SDKROOT:?}"
 : "${APELIN_PREFIX?}"
 # The same script also runs on the GitHub macOS runner at the user's request.
 sra_clang() {
-  # GitHub Actions macOS has xcrun; Apelin's on-device shell exposes
+  # GitHub Actions macOS has xcrun; Luros's on-device shell exposes
   # the prepared clang and SDKROOT directly but does not ship xcrun.
   if [ "$(uname -s)" = Darwin ] && command -v xcrun >/dev/null 2>&1; then
     xcrun --sdk iphoneos clang "$@"
@@ -27,7 +35,7 @@ case "${APELIN_CONFIGURATION:-debug}" in
 esac
 mkdir -p "$stage/slices" "$stage/DEBIAN" "$stage$APELIN_PREFIX/Library/MobileSubstrate/DynamicLibraries" "$stage$APELIN_PREFIX/Library/PreferenceBundles/SRAPreferences.bundle" "$stage$APELIN_PREFIX/Library/PreferenceLoader/Preferences"
 for arch in $arches; do
-  sra_clang -arch "$arch" -miphoneos-version-min=16.0 -fobjc-arc -fmodules -fblocks -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter -Werror=unguarded-availability-new "$optimization" -g -dynamiclib -I Sources "-D${bootstrap_define}=1" "-DAPELIN_BUILD_ID=\"${APELIN_BUILD_ID}\"" Sources/SRATweak.m Sources/SRACellular.m -L "Vendor/$APELIN_BOOTSTRAP" -lsubstrate -framework Foundation -framework UIKit -framework Intents -framework CoreFoundation -install_name @rpath/SRAAutoRenew.dylib -o "$stage/slices/tweak-$arch.dylib"
+  sra_clang -arch "$arch" -miphoneos-version-min=16.0 -fobjc-arc -fmodules -fblocks -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter -Werror=unguarded-availability-new "$optimization" -g -dynamiclib -I Sources "-D${bootstrap_define}=1" "-DAPELIN_BUILD_ID=\"${APELIN_BUILD_ID}\"" Sources/SRATweak.m Sources/SRACellular.m Sources/SRAInject.m -L "Vendor/$APELIN_BOOTSTRAP" -lsubstrate -framework Foundation -framework UIKit -framework Intents -framework CoreFoundation -install_name @rpath/SRAAutoRenew.dylib -o "$stage/slices/tweak-$arch.dylib"
   sra_clang -arch "$arch" -miphoneos-version-min=16.0 -fobjc-arc -fmodules -fblocks -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter -Werror=unguarded-availability-new "$optimization" -g -bundle -I Sources -I Vendor -F Vendor Preferences/SRARootListController.m -framework Foundation -framework UIKit -framework CoreFoundation -framework Preferences -o "$stage/slices/preferences-$arch"
 done
 tweak="$stage$APELIN_PREFIX/Library/MobileSubstrate/DynamicLibraries/SRAAutoRenew.dylib"
@@ -60,12 +68,12 @@ done
 cp Preferences/Entry.plist "${stage:?}$APELIN_PREFIX/Library/PreferenceLoader/Preferences/SRAAutoRenew.plist"
 cat > "$stage$APELIN_PREFIX/Library/MobileSubstrate/DynamicLibraries/SRAAutoRenew.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>Filter</key><dict><key>Executables</key><array><string>SpringBoard</string><string>SideStore</string></array></dict></dict></plist>
+<plist version="1.0"><dict><key>Filter</key><dict><key>Bundles</key><array><string>com.SideStore.SideStore.8QS7M8836H</string><string>com.apple.springboard</string></array></dict></dict></plist>
 PLIST
 cat > "$stage/DEBIAN/control" <<CONTROL
 Package: com.xx.autosidestore
 Name: SideStore Auto Renew
-Version: 0.2.7
+Version: 0.2.9
 Architecture: $APELIN_ARCHITECTURE
 Description: Schedule SideStore refresh with selectable weekdays and local time.
 Maintainer: xx

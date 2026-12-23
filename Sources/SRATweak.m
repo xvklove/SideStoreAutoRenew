@@ -4,6 +4,7 @@
 #import <objc/runtime.h>
 #import "SRACommon.h"
 #import "SRACellular.h"
+#import "SRAInject.h"
 
 static int SRARequestToken, SRAStatusToken, SRADiagnosticToken, SRAPhaseToken;
 static void SRAPublishPhase(SRARefreshPhase phase, NSInteger code) {
@@ -264,6 +265,7 @@ __attribute__((constructor)) static void SRAInitialize(void) {
             SRATick();
         } else if (SRAIsSideStoreProcess()) {
             SRAInstallCellularClient();
+            SRAInstallLocalAccess();
             notify_register_check(SRA_STATUS, &SRAStatusToken);
             // Observe the same signal with a separate token: keep the state token.
             static int listenerToken;

@@ -1,5 +1,17 @@
 # SideStore 自动续签（开发中）
 
+## 免越狱 IPA（iOS 16–27，2026-12-24，未实机验证）
+
+GitHub Actions 新增 `ipa` 作业（`ipa/build-ipa.sh` + `ipa/ipa_tool.py`）：把 `Sources/SRAInject.m` 编译成 arm64 的 `SRAAutoRenew.dylib`，在 Mach-O 头部空隙写入 LC_LOAD_DYLIB（`@executable_path/Frameworks/SRAAutoRenew.dylib`）并 ad-hoc 签名，输出三个注入版 IPA：
+
+- `SideStoreAutoRenew-SideStore.ipa`：注入 `SideStore.app/SideStore`（SideStore 0.7.0-alpha）。
+- `SideStoreAutoRenew-LiveContainer.ipa`：注入 `LiveProcess.appex/LiveProcess`（LiveContainer 3.8.0 的 guest 加载器，所有 guest 共用该进程）。
+- `SideStoreAutoRenew-LiveContainer+SideStore.ipa`：同样注入 LiveProcess，覆盖内置 SideStore guest。
+
+注入版不依赖越狱或 CydiaSubstrate：hook `NSUserDefaults` 把 `useLocalVPN` 读成 NO、`RemoteServerIp` 读成本机 Wi-Fi/热点/蜂窝 IPv4；hook `connect`，目标为本机地址 62078 时改用 ldprobe 的 IPv4 映射 IPv6 + `IPV6_BOUND_IF=lo0` + 源地址绑定本机接口（按候选策略依次尝试并缓存可用项），连接成功后 dup2 回原 fd。仅在 mainBundle 为 SideStore 时生效。
+
+iOS 26.4+ 有 ldprobe 的公开实测依据；iOS 16–26.3 未验证。尚未在任何设备上安装或运行注入版 IPA，不能声称免 LocalDevVPN 续签成功。
+
 ## 已写入的功能源码
 
 - 系统设置入口、自动续签开关。
