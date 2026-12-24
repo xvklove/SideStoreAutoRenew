@@ -164,6 +164,10 @@ def command_inject(args):
             run([args.ldid, "-S", destination])
             if changed:
                 run([args.ldid, "-S", binary])
+        elif args.codesign:
+            run([args.codesign, "--force", "--sign", "-", destination])
+            if changed:
+                run([args.codesign, "--force", "--sign", "-", binary])
         names = dylib_paths(patched if changed else data)
         if args.load_path not in names:
             raise SystemExit("verification failed: load command missing")
@@ -199,6 +203,7 @@ def main():
     inject.add_argument("--dylib-destination", required=True)
     inject.add_argument("--load-path", required=True)
     inject.add_argument("--ldid")
+    inject.add_argument("--codesign")
     inject.set_defaults(func=command_inject)
     listing = sub.add_parser("list")
     listing.add_argument("--input", required=True)

@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.bootstrap }}
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -70,13 +70,11 @@ jobs:
 
   ipa:
     name: Build injected IPAs (no jailbreak)
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Install signing tool
-        run: brew install ldid
       - name: Compile tweak and inject into IPAs
         shell: bash
         env:

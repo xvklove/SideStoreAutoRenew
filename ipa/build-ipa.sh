@@ -23,13 +23,26 @@ sra_clang() {
   fi
 }
 
+# ldid when available, otherwise macOS codesign ad-hoc (the sideloader
+# re-signs the whole IPA with the user's certificate anyway).
+if command -v ldid >/dev/null 2>&1; then
+  sra_sign() { ldid -S "$1"; }
+  signer_args="--ldid ldid"
+elif command -v codesign >/dev/null 2>&1; then
+  sra_sign() { codesign --force --sign - "$1" >/dev/null 2>&1; }
+  signer_args="--codesign codesign"
+else
+  echo "no signing tool (ldid or codesign) found" >&2
+  exit 1
+fi
+
 dylib="$work/SRAAutoRenew.dylib"
 sra_clang -arch arm64 -miphoneos-version-min=15.0 -fobjc-arc -fmodules -fblocks \
   -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter -Werror=unguarded-availability-new \
   -Os -g -dynamiclib -I "$root/Sources" "-DAPELIN_BUILD_ID=\"$build_id\"" \
   -install_name @executable_path/Frameworks/SRAAutoRenew.dylib \
   "$root/Sources/SRAInject.m" -framework Foundation -o "$dylib"
-ldid -S "$dylib"
+sra_sign "$dylib"
 
 fetch() {
   url=$1 dest=$2
@@ -47,10 +60,11 @@ fetch "$LIVECONTAINER_URL" "$work/LiveContainer.ipa"
 fetch "$LIVECONTAINER_SIDESTORE_URL" "$work/LiveContainer+SideStore.ipa"
 
 inject() {
+  # shellcheck disable=SC2086
   python3 "$root/ipa/ipa_tool.py" inject \
     --input "$1" --output "$out/$2" \
     --binary "$3" --dylib "$dylib" --dylib-destination "$4" \
-    --load-path "@executable_path/Frameworks/SRAAutoRenew.dylib" --ldid ldid
+    --load-path "@executable_path/Frameworks/SRAAutoRenew.dylib" $signer_args
 }
 
 inject "$work/SideStore.ipa" "SideStoreAutoRenew-SideStore.ipa" \
