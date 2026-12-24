@@ -8,7 +8,7 @@ GitHub Actions 新增 `ipa` 作业（`ipa/build-ipa.sh` + `ipa/ipa_tool.py`）�
 - `SideStoreAutoRenew-LiveContainer.ipa`：注入 `LiveProcess.appex/LiveProcess`（LiveContainer nightly 的 guest 加载器，所有 guest 共用该进程）。
 - `SideStoreAutoRenew-LiveContainer+SideStore.ipa`：同样注入 LiveProcess，覆盖内置 SideStore guest。
 
-注入版不依赖越狱或 CydiaSubstrate：hook `NSUserDefaults` 把 `useLocalVPN` 读成 NO、`RemoteServerIp` 读成本机 Wi-Fi/热点/蜂窝 IPv4；hook `connect`，目标为本机地址 62078 时改用 ldprobe 的 IPv4 映射 IPv6 + `IPV6_BOUND_IF=lo0` + 源地址绑定本机接口（按候选策略依次尝试并缓存可用项），连接成功后 dup2 回原 fd。仅在 mainBundle 为 SideStore 时生效。
+注入版不依赖越狱或 CydiaSubstrate：hook `NSUserDefaults` 把 `useLocalVPN` 读成 NO、`RemoteServerIp` 读成本机 Wi-Fi/热点/蜂窝 IPv4；hook `connect`，目标为本机地址 62078 时改用 ldprobe 的 IPv4 映射 IPv6 + `IPV6_BOUND_IF=lo0`（目的地址优先本机接口地址或 0.0.0.0，不用 127.0.0.1），每个候选先用 QueryType 校验 lockdownd 应答后再缓存并 dup2 回原 fd。仅在 mainBundle 为 SideStore 时生效。
 
 iOS 26.4+ 有 ldprobe 的公开实测依据；iOS 16–26.3 未验证。尚未在任何设备上安装或运行注入版 IPA，不能声称免 LocalDevVPN 续签成功。
 

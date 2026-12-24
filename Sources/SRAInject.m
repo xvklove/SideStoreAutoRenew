@@ -106,13 +106,17 @@ typedef struct {
 } SRATunnelCandidate;
 
 static const SRATunnelCandidate SRATunnelCandidates[] = {
+    // ldprobe's verified combinations on iOS 26.4+/27: destination is the
+    // local interface address (or 0.0.0.0), never 127.0.0.1, which lockdownd
+    // rejects for non-kernel peers.
+    { "host", "none", YES },
+    { "any", "host", YES },
+    { "host", "host", YES },
+    { "host", "none", NO },
+    { "any", "host", NO },
     { "loopback", "host", YES },
     { "loopback", "none", YES },
     { "loopback", "loopback", YES },
-    { "host", "host", YES },
-    { "any", "host", YES },
-    { "loopback", "host", NO },
-    { "host", "none", NO },
 };
 
 static int SRATunnelConnect(NSString *destination, NSString *source, BOOL boundLo0) {
@@ -169,6 +173,50 @@ static int SRATunnelConnect(NSString *destination, NSString *source, BOOL boundL
     return sock;
 }
 
+static BOOL SRATunnelSendAll(int sock, const void *bytes, size_t length) {
+    const char *cursor = (const char *)bytes;
+    size_t offset = 0;
+    while (offset < length) {
+        ssize_t count = send(sock, cursor + offset, length - offset, 0);
+        if (count > 0) { offset += (size_t)count; continue; }
+        if (count < 0 && errno == EINTR) continue;
+        return NO;
+    }
+    return YES;
+}
+
+// Confirm the candidate really reaches lockdownd: send an unauthenticated
+// QueryType request and expect the com.apple.mobile.lockdown type back.
+static BOOL SRATunnelValidate(NSString *destination, NSString *source, BOOL boundLo0) {
+    static const char *request =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+        "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">"
+        "<plist version=\"1.0\"><dict><key>Request</key><string>QueryType</string></dict></plist>";
+    int sock = SRATunnelConnect(destination, source, boundLo0);
+    if (sock < 0) return NO;
+    size_t bodyLength = strlen(request);
+    uint32_t header = htonl((uint32_t)bodyLength);
+    BOOL sent = SRATunnelSendAll(sock, &header, sizeof(header)) &&
+                SRATunnelSendAll(sock, request, bodyLength);
+    BOOL valid = NO;
+    if (sent) {
+        struct pollfd item = { .fd = sock, .events = POLLIN };
+        int ready;
+        do { ready = poll(&item, 1, 700); } while (ready < 0 && errno == EINTR);
+        if (ready > 0) {
+            char buffer[1024];
+            ssize_t count = recv(sock, buffer, sizeof(buffer) - 1, 0);
+            if (count > 0) {
+                buffer[count] = 0;
+                valid = strstr(buffer, "com.apple.mobile.lockdown") != NULL;
+            }
+        }
+    }
+    close(sock);
+    return valid;
+}
+
 static int SRATunnelOpen(void) {
     NSString *host = SRAInterfaceHost(NO);
     int count = (int)(sizeof(SRATunnelCandidates) / sizeof(SRATunnelCandidates[0]));
@@ -187,18 +235,27 @@ static int SRATunnelOpen(void) {
             : (strcmp(candidate->destination, "host") == 0 ? host : @"0.0.0.0");
         NSString *source = strcmp(candidate->source, "none") == 0 ? nil
             : (strcmp(candidate->source, "host") == 0 ? host : @"127.0.0.1");
-        int sock = SRATunnelConnect(destination, source, candidate->boundLo0);
-        if (sock >= 0) {
-            if (SRALoggedTunnel != order[k]) {
-                SRALoggedTunnel = order[k];
-                os_log(SRALog(), "local lockdownd transport strategy=%d dest=%{public}s source=%{public}s lo0=%d build=%{public}s",
-                       order[k], destination.UTF8String, source ? source.UTF8String : "none",
-                       candidate->boundLo0, APELIN_BUILD_ID);
-            }
-            SRAPreferredTunnel = order[k];
-            return sock;
+        if (order[k] == SRAPreferredTunnel) {
+            int sock = SRATunnelConnect(destination, source, candidate->boundLo0);
+            if (sock >= 0) return sock;
+            lastError = errno;
+            SRAPreferredTunnel = -1;
+            continue;
         }
-        lastError = errno;
+        if (!SRATunnelValidate(destination, source, candidate->boundLo0)) {
+            lastError = ECONNREFUSED;
+            continue;
+        }
+        int sock = SRATunnelConnect(destination, source, candidate->boundLo0);
+        if (sock < 0) { lastError = errno; continue; }
+        SRAPreferredTunnel = order[k];
+        if (SRALoggedTunnel != order[k]) {
+            SRALoggedTunnel = order[k];
+            os_log(SRALog(), "local lockdownd transport strategy=%d dest=%{public}s source=%{public}s lo0=%d build=%{public}s",
+                   order[k], destination.UTF8String, source ? source.UTF8String : "none",
+                   candidate->boundLo0, APELIN_BUILD_ID);
+        }
+        return sock;
     }
     errno = lastError;
     return -1;
