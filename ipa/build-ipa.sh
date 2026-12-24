@@ -52,9 +52,9 @@ fetch() {
   fi
 }
 
-SIDESTORE_URL=${SRA_SIDESTORE_IPA_URL:-https://github.com/SideStore/SideStore/releases/download/0.7.0-alpha/SideStore.ipa}
-LIVECONTAINER_URL=${SRA_LIVECONTAINER_IPA_URL:-https://github.com/LiveContainer/LiveContainer/releases/download/3.8.0/LiveContainer.ipa}
-LIVECONTAINER_SIDESTORE_URL=${SRA_LIVECONTAINER_SIDESTORE_IPA_URL:-https://github.com/LiveContainer/LiveContainer/releases/download/3.8.0/LiveContainer%2BSideStore.ipa}
+SIDESTORE_URL=${SRA_SIDESTORE_IPA_URL:-https://github.com/SideStore/SideStore/releases/download/nightly/SideStore.ipa}
+LIVECONTAINER_URL=${SRA_LIVECONTAINER_IPA_URL:-https://github.com/LiveContainer/LiveContainer/releases/download/nightly/LiveContainer.ipa}
+LIVECONTAINER_SIDESTORE_URL=${SRA_LIVECONTAINER_SIDESTORE_IPA_URL:-https://github.com/LiveContainer/LiveContainer/releases/download/nightly/LiveContainer%2BSideStore.ipa}
 fetch "$SIDESTORE_URL" "$work/SideStore.ipa"
 fetch "$LIVECONTAINER_URL" "$work/LiveContainer.ipa"
 fetch "$LIVECONTAINER_SIDESTORE_URL" "$work/LiveContainer+SideStore.ipa"
