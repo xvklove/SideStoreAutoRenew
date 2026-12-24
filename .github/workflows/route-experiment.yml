@@ -1,0 +1,28 @@
+name: Build temporary route experiment
+on:
+  push:
+    branches: [main]
+    paths: ['tools/route-experiment.m', '.github/workflows/route-experiment.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build and sign experimental helper
+        run: |
+          set -euo pipefail
+          brew install ldid
+          mkdir -p route-output
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fobjc-arc -Wall -Wextra -Werror -framework Foundation tools/route-experiment.m -o route-output/route-experiment
+          ldid -Stools/Probe.entitlements route-output/route-experiment
+          (cd route-output && shasum -a 256 route-experiment > route-experiment.sha256)
+      - name: Publish experimental helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "route-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" route-output/route-experiment route-output/route-experiment.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Read-only route guardian diagnostic" --notes "Read-only diagnostic, runtime unverified. Default/--preflight reports route shape and interface addresses; --fork-readonly compares parent and child RTM_GET replies and records unmatched reply PIDs/sequences. --apply-temporary is disabled pending review. No route, pairing or service changes." --prerelease

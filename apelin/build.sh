@@ -35,7 +35,7 @@ case "${APELIN_CONFIGURATION:-debug}" in
 esac
 mkdir -p "$stage/slices" "$stage/DEBIAN" "$stage$APELIN_PREFIX/Library/MobileSubstrate/DynamicLibraries" "$stage$APELIN_PREFIX/Library/PreferenceBundles/SRAPreferences.bundle" "$stage$APELIN_PREFIX/Library/PreferenceLoader/Preferences"
 for arch in $arches; do
-  sra_clang -arch "$arch" -miphoneos-version-min=16.0 -fobjc-arc -fmodules -fblocks -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter -Werror=unguarded-availability-new "$optimization" -g -dynamiclib -I Sources "-D${bootstrap_define}=1" "-DAPELIN_BUILD_ID=\"${APELIN_BUILD_ID}\"" Sources/SRATweak.m Sources/SRACellular.m Sources/SRAInject.m -L "Vendor/$APELIN_BOOTSTRAP" -lsubstrate -framework Foundation -framework UIKit -framework Intents -framework CoreFoundation -install_name @rpath/SRAAutoRenew.dylib -o "$stage/slices/tweak-$arch.dylib"
+  sra_clang -arch "$arch" -miphoneos-version-min=16.0 -fobjc-arc -fmodules -fblocks -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter -Werror=unguarded-availability-new "$optimization" -g -dynamiclib -I Sources "-D${bootstrap_define}=1" "-DAPELIN_BUILD_ID=\"${APELIN_BUILD_ID}\"" Sources/SRATweak.m Sources/SRADirect.m Sources/SRARelay.m Sources/SRACellular.m -L "Vendor/$APELIN_BOOTSTRAP" -lsubstrate -framework Foundation -framework UIKit -framework Intents -framework CoreFoundation -install_name @rpath/SRAAutoRenew.dylib -o "$stage/slices/tweak-$arch.dylib"
   sra_clang -arch "$arch" -miphoneos-version-min=16.0 -fobjc-arc -fmodules -fblocks -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter -Werror=unguarded-availability-new "$optimization" -g -bundle -I Sources -I Vendor -F Vendor Preferences/SRARootListController.m -framework Foundation -framework UIKit -framework CoreFoundation -framework Preferences -o "$stage/slices/preferences-$arch"
 done
 tweak="$stage$APELIN_PREFIX/Library/MobileSubstrate/DynamicLibraries/SRAAutoRenew.dylib"
@@ -73,7 +73,7 @@ PLIST
 cat > "$stage/DEBIAN/control" <<CONTROL
 Package: com.xx.autosidestore
 Name: SideStore Auto Renew
-Version: 0.2.9
+Version: 0.3.11~vpnports1
 Architecture: $APELIN_ARCHITECTURE
 Description: Schedule SideStore refresh with selectable weekdays and local time.
 Maintainer: xx

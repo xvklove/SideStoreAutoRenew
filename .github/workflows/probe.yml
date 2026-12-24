@@ -1,0 +1,40 @@
+name: Build lockdown transport probe
+on:
+  push:
+    branches: [main]
+    paths: ['tools/**', '.github/workflows/probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Compile and sign diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install ldid
+          mkdir -p probe-output
+          if ! xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -fobjc-arc -Wall -Wextra -Werror -framework Foundation tools/lockdown-probe.m -o probe-output/lockdown-probe 2>probe-output/compile.log; then
+            while IFS= read -r line; do printf '::error::%s\n' "$line"; done <probe-output/compile.log
+            exit 1
+          fi
+          if ! xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -fobjc-arc -Wall -Wextra -Werror -framework Foundation tools/utun-owner-probe.m -o probe-output/utun-owner-probe 2>probe-output/owner-compile.log; then
+            while IFS= read -r line; do printf '::error::%s\n' "$line"; done <probe-output/owner-compile.log
+            exit 1
+          fi
+          plutil -lint tools/Probe.entitlements
+          ldid -Stools/Probe.entitlements probe-output/lockdown-probe
+          ldid -Stools/Probe.entitlements probe-output/utun-owner-probe
+          shasum -a 256 probe-output/lockdown-probe > probe-output/lockdown-probe.sha256
+          shasum -a 256 probe-output/utun-owner-probe > probe-output/utun-owner-probe.sha256
+      - name: Publish diagnostic assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "probe-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" probe-output/lockdown-probe probe-output/lockdown-probe.sha256 probe-output/utun-owner-probe probe-output/utun-owner-probe.sha256 --repo "$GITHUB_REPOSITORY" --title "Lockdown transport diagnostic $GITHUB_SHA" --notes "Standalone QueryType transport and read-only utun control ownership diagnostics. Does not install or modify the tweak, pairing data, routes, interfaces or services." --prerelease

@@ -135,6 +135,21 @@ static BOOL SRAHostIsLocal(in_addr_t host) {
     freeifaddrs(interfaces);
     return found;
 }
+static BOOL SRAHostUsesCellularInterface(in_addr_t host) {
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces) != 0) return NO;
+    BOOL cellular = NO;
+    for (struct ifaddrs *item = interfaces; item; item = item->ifa_next) {
+        if (item->ifa_addr && item->ifa_addr->sa_family == AF_INET && (item->ifa_flags & IFF_UP) &&
+            item->ifa_name && strncmp(item->ifa_name, "pdp_ip", 6) == 0 &&
+            ((struct sockaddr_in *)item->ifa_addr)->sin_addr.s_addr == host) {
+            cellular = YES;
+            break;
+        }
+    }
+    freeifaddrs(interfaces);
+    return cellular;
+}
 static NSString *SRASocketPath(NSString *container) {
     if (!container.length) return nil;
     char resolved[PATH_MAX];
@@ -235,7 +250,14 @@ static void SRAHandlePeer(int peer, NSString *executable) {
             else if (errno != ENOTCONN) error = errno;
         }
         if (!error && !SRAHostIsLocal(request.host)) error = EADDRNOTAVAIL;
-        if (!error && SRAConnectLocal(remote, request.host, ntohs(request.port)) != 0) error = errno;
+        in_addr_t connectHost = request.host;
+        BOOL cellularLoopback = !error && SRAHostUsesCellularInterface(request.host);
+        if (cellularLoopback) connectHost = htonl(INADDR_LOOPBACK);
+        if (!error && SRAConnectLocal(remote, connectHost, ntohs(request.port)) != 0) error = errno;
+        if (cellularLoopback) {
+            os_log(SRALog(), "Local relay cellular loopback port=%u errno=%d build=%{public}s",
+                   (unsigned)ntohs(request.port), error, APELIN_BUILD_ID);
+        }
         uint32_t response = htonl((uint32_t)error);
         BOOL sent = SRAExactIO(peer, &response, sizeof(response), YES);
         os_log(SRALog(), "Local relay original-socket port=%u errno=%d sent=%d build=%{public}s", (unsigned)ntohs(request.port), error, sent, APELIN_BUILD_ID);
@@ -312,10 +334,66 @@ void SRAStartRelayServer(void) {
     dispatch_once(&once, ^{ setup = dispatch_queue_create("com.xx.autosidestore.relay.setup", DISPATCH_QUEUE_SERIAL); });
     dispatch_async(setup, ^{ @autoreleasepool { SRAConfigureRelayServer(); } });
 }
+// LocalDevVPN default profile only. This candidate is deliberately limited to
+// its observed peer/interface address pair; never pick the first arbitrary VPN.
+// 62078 is lockdown; 49152-65535 covers a possible dynamic service port.
+static BOOL SRATryNativeVPNConnect(int fd, const struct sockaddr_in *target, int *result) {
+    if (![[NSBundle mainBundle].infoDictionary[@"CFBundleExecutable"] isEqualToString:@"SideStore"]) return NO;
+    int incomingError = errno;
+    if (target->sin_addr.s_addr != htonl(0x0a070001) || !SRAPortAllowed(ntohs(target->sin_port))) return NO;
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"useLocalVPN"]) {
+        errno = incomingError;
+        return NO;
+    }
+    int type = 0;
+    socklen_t size = sizeof(type);
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) != 0 || type != SOCK_STREAM) {
+        errno = incomingError;
+        return NO;
+    }
+    unsigned bound = 0;
+    size = sizeof(bound);
+    if (getsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &bound, &size) != 0 || bound) {
+        errno = incomingError;
+        return NO; // Preserve an interface explicitly chosen by the caller.
+    }
+    struct ifaddrs *items = NULL;
+    unsigned candidate = 0;
+    BOOL ambiguous = NO;
+    if (getifaddrs(&items) == 0) {
+        for (struct ifaddrs *p = items; p; p = p->ifa_next) {
+            if (!p->ifa_addr || !p->ifa_name || p->ifa_addr->sa_family != AF_INET ||
+                !(p->ifa_flags & IFF_UP) || strncmp(p->ifa_name, "utun", 4) != 0) continue;
+            if (((struct sockaddr_in *)p->ifa_addr)->sin_addr.s_addr != htonl(0x0a070101)) continue;
+            unsigned index = if_nametoindex(p->ifa_name);
+            if (!index) continue;
+            if (candidate && candidate != index) ambiguous = YES;
+            candidate = index;
+        }
+        freeifaddrs(items);
+    }
+    if (!candidate || ambiguous) { errno = incomingError; return NO; }
+    if (setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &candidate, sizeof(candidate)) != 0) {
+        int failure = errno;
+        SRAConsoleRelay(fd, ntohs(target->sin_port), -1, "vpn-bind-failed", failure);
+        errno = failure;
+        *result = -1;
+        return YES;
+    }
+    errno = incomingError;
+    *result = SRAOriginalConnect(fd, (const struct sockaddr *)target, sizeof(*target));
+    int connectError = errno;
+    SRAConsoleRelay(fd, ntohs(target->sin_port), -1, "vpn-bound-connect", *result < 0 ? connectError : 0);
+    errno = connectError;
+    return YES;
+}
+
 static int SRARelayConnect(int fd, const struct sockaddr *address, socklen_t length) {
     if (!address || length < sizeof(struct sockaddr_in) || address->sa_family != AF_INET) return SRAOriginalConnect(fd, address, length);
     const struct sockaddr_in *target = (const struct sockaddr_in *)address;
     if (!SRAPortAllowed(ntohs(target->sin_port))) return SRAOriginalConnect(fd, address, length);
+    int nativeResult = -1;
+    if (SRATryNativeVPNConnect(fd, target, &nativeResult)) return nativeResult;
     int incomingError = errno;
     NSString *currentHost = SRACurrentDeviceHost();
     struct in_addr currentAddress = {0};
@@ -328,7 +406,10 @@ static int SRARelayConnect(int fd, const struct sockaddr *address, socklen_t len
         errno = incomingError;
         return SRAOriginalConnect(fd, address, length);
     }
-    if (!haveCurrent) { errno = ENETUNREACH; return -1; }
+    if (!haveCurrent) {
+        errno = incomingError;
+        return SRAOriginalConnect(fd, address, length);
+    }
     errno = incomingError;
     int type = 0; socklen_t typeSize = sizeof(type);
     if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &typeSize) != 0 || type != SOCK_STREAM) return SRAOriginalConnect(fd, address, length);
@@ -364,6 +445,8 @@ static int SRARelayConnect(int fd, const struct sockaddr *address, socklen_t len
     os_log(SRALog(), "Local relay route translated=%d build=%{public}s",
            target->sin_addr.s_addr != currentAddress.s_addr, APELIN_BUILD_ID);
     SRAOpen request = { .magic = htonl(SRARelayMagic), .port = target->sin_port, .reserved = 0, .host = currentAddress.s_addr };
+    BOOL cellularLoopback = SRAHostUsesCellularInterface(request.host);
+    in_addr_t expectedPeer = cellularLoopback ? htonl(INADDR_LOOPBACK) : request.host;
     if (!error) {
         struct iovec vector = { .iov_base = &request, .iov_len = sizeof(request) };
         union { struct cmsghdr alignment; char bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
@@ -390,7 +473,7 @@ static int SRARelayConnect(int fd, const struct sockaddr *address, socklen_t len
         stage = "verify-original";
         struct sockaddr_in connected = {0}; socklen_t connectedSize = sizeof(connected);
         if (getpeername(fd, (struct sockaddr *)&connected, &connectedSize) != 0) error = errno;
-        else if (connected.sin_family != AF_INET || connected.sin_addr.s_addr != request.host ||
+        else if (connected.sin_family != AF_INET || connected.sin_addr.s_addr != expectedPeer ||
                  connected.sin_port != target->sin_port) error = EPROTO;
         if (!error && fcntl(fd, F_GETFL, 0) != flags) error = EIO;
         if (!error && fcntl(fd, F_GETFD, 0) != descriptorFlags) error = EIO;
@@ -401,8 +484,21 @@ static int SRARelayConnect(int fd, const struct sockaddr *address, socklen_t len
     }
     os_log(SRALog(), "Local relay connect fd=%d port=%u nonblocking=%d stage=%{public}s errno=%d build=%{public}s", fd, (unsigned)ntohs(target->sin_port), (flags & O_NONBLOCK) != 0, stage, error, APELIN_BUILD_ID);
     SRAConsoleRelay(fd, ntohs(target->sin_port), (flags & O_NONBLOCK) != 0, stage, error);
+    if (!error && cellularLoopback) {
+        os_log(SRALog(), "Local relay cellular loopback connected port=%u build=%{public}s",
+               (unsigned)ntohs(target->sin_port), APELIN_BUILD_ID);
+    }
     if (error) { errno = error; return -1; }
     return 0;
+}
+static dispatch_once_t SRAConnectHookOnce;
+void SRAInstallNativeVPNConnectHook(void) {
+    dispatch_once(&SRAConnectHookOnce, ^{
+        void *symbol = dlsym(RTLD_DEFAULT, "connect");
+        if (symbol) MSHookFunction(symbol, (void *)SRARelayConnect, (void **)&SRAOriginalConnect);
+        os_log(SRALog(), "Native VPN connect hook %s build=%{public}s",
+               SRAOriginalConnect ? "ready" : "unavailable", APELIN_BUILD_ID);
+    });
 }
 void SRAInstallRelayClient(NSString *host) {
     struct in_addr address;
@@ -425,8 +521,7 @@ void SRAInstallRelayClient(NSString *host) {
     SRA_INSTALL_IO("sendmsg", SRASendmsg, SRAOriginalSendmsg);
     SRA_INSTALL_IO("close", SRAClose, SRAOriginalClose);
 #undef SRA_INSTALL_IO
-    void *symbol = dlsym(RTLD_DEFAULT, "connect");
-    if (symbol) MSHookFunction(symbol, (void *)SRARelayConnect, (void **)&SRAOriginalConnect);
+    SRAInstallNativeVPNConnectHook();
     // The host starts capturing stderr after constructors have completed.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         SRAConsoleRelay(-1, 0, -1, SRAOriginalConnect ? "hook-ready" : "hook-unavailable", SRAOriginalConnect ? 0 : ENOSYS);

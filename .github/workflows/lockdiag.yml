@@ -1,0 +1,67 @@
+name: Build temporary lockdown observer
+on:
+  push:
+    branches: [main]
+    paths: ['Sources/SRALockdownDiagnostic.m', 'apelin/build-lockdiag.sh', '.github/workflows/lockdiag.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        bootstrap: [roothide, rootless]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install signing and packaging tools
+        run: brew install ldid dpkg
+      - name: Build and verify independent observer package
+        shell: bash
+        env:
+          TARGET_BOOTSTRAP: ${{ matrix.bootstrap }}
+        run: |
+          set -euo pipefail
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export APELIN_PROJECT_ROOT="$GITHUB_WORKSPACE"
+          export APELIN_PACKAGE_DIR="$RUNNER_TEMP/lockdiag-packages"
+          export APELIN_BOOTSTRAP="$TARGET_BOOTSTRAP"
+          export APELIN_BUILD_ID="$GITHUB_SHA-$GITHUB_RUN_ID"
+          export TMPDIR="$RUNNER_TEMP/"
+          if [[ "$TARGET_BOOTSTRAP" == roothide ]]; then
+            export APELIN_PREFIX="" APELIN_ARCHITECTURE=iphoneos-arm64e
+          else
+            export APELIN_PREFIX=/var/jb APELIN_ARCHITECTURE=iphoneos-arm64
+          fi
+          mkdir -p "$APELIN_PACKAGE_DIR"
+          sh -n apelin/build-lockdiag.sh
+          sh apelin/build-lockdiag.sh
+          for package in "$APELIN_PACKAGE_DIR"/*.deb; do
+            dpkg-deb --info "$package"
+            dpkg-deb --contents "$package"
+            shasum -a 256 "$package" > "$package.sha256"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lockdown-observer-${{ matrix.bootstrap }}
+          path: ${{ runner.temp }}/lockdiag-packages/*
+          retention-days: 3
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: lockdown-observer-*
+          path: packages
+          merge-multiple: true
+      - name: Publish temporary diagnostic prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "lockdiag-$GITHUB_RUN_ID" packages/*.deb packages/*.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Temporary lockdown observer 0.1.0" --notes "Independent observational diagnostic package. Keeps SideStore Auto Renew 0.3.4 installed. Logs TCP peer PID metadata for 120 seconds, at most 64 reports; does not alter query results. Installation does not restart lockdownd. Runtime behavior has not been verified. Remove the diagnostic package after collection; stopping logs does not unload the hook." --prerelease

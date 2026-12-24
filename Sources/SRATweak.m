@@ -3,9 +3,12 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import "SRACommon.h"
+#import "SRADirect.h"
+#import "SRARelay.h"
 #import "SRACellular.h"
-#import "SRAInject.h"
 
+// Enable the Wi-Fi relay while preserving SideStore's native cellular classification.
+static const BOOL SRANativeTransportTrial = NO;
 static int SRARequestToken, SRAStatusToken, SRADiagnosticToken, SRAPhaseToken;
 static void SRAPublishPhase(SRARefreshPhase phase, NSInteger code) {
     uint64_t value = ((uint64_t)(uint32_t)(int32_t)code << 32) | phase;
@@ -184,6 +187,7 @@ static void SRAStartRequest(NSDate *slot) {
             SRAWrite(@"lastStatus", @(SRAStatusLocked));
         return;
     }
+    if (!SRANativeTransportTrial) SRAStartRelayServer();
     uint64_t request = (uint64_t)(NSDate.date.timeIntervalSince1970 * 1000);
     SRAStarted = NSDate.date;
     SRAWrite(@"lastStatus", @(SRAStatusRequested));
@@ -230,6 +234,14 @@ static void SRATick(void) {
 }
 __attribute__((constructor)) static void SRAInitialize(void) {
     SRABackground = UIBackgroundTaskInvalid;
+    if (SRAIsSideStoreProcess()) {
+        // Keep real network classification, but use the ordinary in-app refresh
+        // path instead of CellularRefreshManager's external data-toggle shortcuts.
+        SRAInstallNoShortcutClient();
+        SRAInstallNativeVPNConnectHook();
+        SRAInstallDirectConnection();
+        os_log(SRALog(), "Wi-Fi relay/in-app no-shortcut policy initialized build=%{public}s", APELIN_BUILD_ID);
+    }
     os_log(SRALog(), "ApelinLoaded %{public}s", APELIN_BUILD_ID);
     dispatch_async(dispatch_get_main_queue(), ^{
         NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
@@ -238,6 +250,7 @@ __attribute__((constructor)) static void SRAInitialize(void) {
         notify_register_check(SRA_DIAGNOSTIC, &SRADiagnosticToken);
         notify_register_check(SRA_PHASE, &SRAPhaseToken);
         if (springboard) {
+            if (!SRANativeTransportTrial) SRAStartRelayServer();
             static int phaseListener;
             notify_register_dispatch(SRA_PHASE, &phaseListener, dispatch_get_main_queue(), ^(int token) {
                 uint64_t phase = 0; notify_get_state(SRAPhaseToken, &phase);
@@ -264,8 +277,6 @@ __attribute__((constructor)) static void SRAInitialize(void) {
             [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationSignificantTimeChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { SRATick(); }];
             SRATick();
         } else if (SRAIsSideStoreProcess()) {
-            SRAInstallCellularClient();
-            SRAInstallLocalAccess();
             notify_register_check(SRA_STATUS, &SRAStatusToken);
             // Observe the same signal with a separate token: keep the state token.
             static int listenerToken;

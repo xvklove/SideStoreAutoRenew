@@ -1,2 +1,4 @@
 luros-project.json
 ipa-out/
+/tools/lockdown-probe
+/probe-output/

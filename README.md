@@ -22,7 +22,23 @@ iOS 26.4+ 有 ldprobe 的公开实测依据；iOS 16–26.3 未验证。尚未�
 - SideStore 内调用已有 RefreshAllIntent 处理器；调用前检查类和 selector，缺失时记录接口未就绪。
 - 同时只允许一个请求；计划时段在派发前记为已消费，失败不自动重试。
 
+### 临时 lockdownd 观察包
+
+普通构建仍是 0.3.4，不带系统进程诊断模块。`Sources/SRALockdownDiagnostic.m` 是独立观察模块，`lockdiag.yml` 为 roothide/rootless 分别编译双架构、签名并生成独立包 `com.xx.autosidestore.lockdiag` 0.1.0，随后发布到 GitHub 预发布附件。包只含观察 dylib 及精确选择 lockdownd 的过滤器，不自动重启系统服务。设备安装、激活与日志采集尚待验证。该模块仅观察 `getsockopt(IPPROTO_TCP, 0x204)` 的返回码、PID、peer 地址族与是否为精确 loopback；原调用只执行一次，返回值与 errno 保持不变。记录限启动后 120 秒内最多 64 条，不读写 socket 流数据、配对信息或服务状态。后续安装、激活和移除需另行验证；120 秒是停止记录，不是卸载 hook。
+
 ## 当前状态
+
+0.3.10~inapp1 本地候选修正0.3.9遗漏：connect hook现在由SideStore构造阶段独立安装，不再依赖en0/Wi-Fi地址或relay client初始化；只有SideStore进程、`useLocalVPN` 为真、目标严格为 `10.7.0.1:62078`、唯一utun IPv4为 `10.7.1.1`、且socket此前未绑定接口时才调用 `setsockopt(IP_BOUND_IF)`。其他目的地址、端口、显式接口绑定与Remote Server中继保持原行为。尚待构建、安装和设备验证。
+
+0.3.9~inapp1 本地候选尝试将SideStore原生Local VPN peer `10.7.0.1:62078`绑定到唯一地址为`10.7.1.1`的utun；实测安装后SideStore启动仍无对应探测日志。复核发现connect hook随Wi-Fi relay安装函数一同安装，而无Wi-Fi时该函数提前退出，故0.3.9并未覆盖纯VPN初始化路径。此版不是已验证修复。
+
+0.3.8~inapp1 本地候选修复连接模式选择：移除把 `useLocalVPN` 强制读为 `false` 的 bool/object getter hook，保留 `RemoteServerIp` 的 Wi-Fi 端点覆盖和 relay client。SideStore 应按自身保存值选择 Local VPN 或 Remote Server；该行为冷启动下已实测保留Local VPN，但native endpoint发现仍失败。不得把独立QueryType成功或健康页单次Ready当作实际续签成功。
+
+0.3.4 诊断版：仅增加 Wi-Fi 分类 hook 的观测，不增加新的网络伪装接口。SideStore 控制台输出 `[SRA wifi]`：`state=1` 表示符号缺失，`state=2` 表示没有取得原函数 trampoline，`state=3` 表示取得 trampoline（不单独证明实际命中）。`queries` 统计实际进入 hook 的查询，`overrides` 统计返回值被改变的查询；详细日志同时列出 type、rawWiFi、rawCellular、original、returned。启动后第 8、20、45 秒各输出一次摘要，即使查询数为零；日志同时写入 unified log 和 stderr，详细输出限量，不含地址、请求正文或配对数据。保持 SideStore 前台至少 45 秒后导出控制台日志，查找 `[SRA wifi]`。分类、Wi-Fi 回归、Minimuxer 和真实签名续期仍需设备测试。
+
+0.3.3 测试版：将仅 SideStore 生效的虚拟 Wi-Fi 分类 hook 提前到插件构造阶段，先于本插件的连接配置初始化；增加进程校验、单次安装保护以及 Network.framework 尚未加载时的加载回退。分类规则仍为纯蜂窝路径向该进程报告 Wi-Fi=true、cellular=false；真实 Wi-Fi 保留原值。现有本机连接配置和中继沿用 0.3.2，本次不修复其蜂窝 lockdown 握手问题。构建和设备测试结果以对应 Actions 和实测为准。
+
+测试方法：安装对应 bootstrap 的 0.3.3 包，重新启动 SpringBoard，完全退出 SideStore；关闭 Wi-Fi、保留蜂窝后冷启动 SideStore，查看 Health Check 的 Wi-Fi 项及启动错误；再开启 Wi-Fi、重开 App 做对照。网络分类、设备连接和实际签名有效期需分别核对。以下旧版本段落保留为历史记录。
 
 0.2.3 工作区已改为仅在 SideStore 内 hook Network.framework 的 nw_path_uses_interface_type C 接口；蜂窝路径仅对刷新策略报告为 Wi-Fi，不开关蜂窝数据或调用快捷指令。保留真实路由、在线准备、Minimuxer 端点检查、配对校验和签名有效期核对。
 
@@ -96,7 +112,16 @@ Sources/SRARelay.m 新增实验性通道：SpringBoard 在运行时定位 SideSt
 
 此逻辑在下一次新建连接时生效，不迁移正在使用的 TCP/TLS 会话，也不自动重放刷新请求。网络切换期间的已有会话可能失败；后端是否自行重连、IPv4 缺失的蜂窝网络、双向切换和真实签名有效期均需设备验证。
 
-## 构建和安装
+## Wi-Fi 无 VPN 修复（0.2.9，待云构建和设备验证）
+
+0.2.8 的实际日志确认配置 hook 已将 SideStore 指向 `en0` 的本机 Wi-Fi 地址，但 SideStore 沙盒内的 `62078` 探测仍 unreachable；独立进程连接成功。复查旧版运行记录发现，当时真正建立 lockdown 和动态服务端口连接的是 SpringBoard/SideStore 本机中继，不是直接连接配置本身。因此 0.2.9 重新将 `Sources/SRARelay.m` 编入构建：SpringBoard 启动并在拉起续签前准备 Unix socket 中继，SideStore 在 Wi-Fi 模式下用原 socket 转发到本机 Wi-Fi 地址；配对数据仍由 SideStore 原流程处理。Wi-Fi 模式下仍不安装蜂窝路径分类 hook。
+
+蜂窝策略续接（0.3.0，待云构建和设备验证）：SideStore 始终安装 Network.framework C 路径分类 hook。它只在系统判定“有蜂窝且无 Wi‑Fi”的纯蜂窝路径上，将刷新策略查询到的 Wi‑Fi 类型报告为 true、蜂窝类型报告为 false；真实 Wi‑Fi（包括 Wi‑Fi 与蜂窝同时可用）逐项返回系统原值。路由、socket、RemoteServerIp、配对和签名校验不变。0.2.9 的 Wi‑Fi 偏好配置和本机中继代码保持不变。必须实测 Wi‑Fi/蜂窝切换，确认实际 Wi‑Fi Health Check 与刷新行为不回归，并确认蜂窝开启时 SideStore 没有真实 Wi‑Fi 时才走策略 hook；绿灯仍不单独证明签名续期成功。
+
+0.3.1 已公开发布（tag v0.3.1）：Wi-Fi 全绿由用户确认。纯蜂窝冷启动仍失败：SideStore 选到 pdp_ip0 地址 10.42.4.54 并进入 Remote Server，但 62078 TCP probe unreachable；SpringBoard 中继收到原 socket 后连该地址返回 errno 60。独立 mobile 进程连接同地址也超时，pdp_ip0 抓包未见对应 TCP 包；对照 loopback:62078 TCP 握手成功。lockdownd launchd job 为 running 并声明 IPv4/IPv6 62078 sockets。证据更符合蜂窝地址的本机流量未回到本机 listener 的接口/路由行为，尚未做内核级归因。
+
+0.3.2 本地候选（未编译或验证）：SpringBoard 中继对属于活动 pdp_ip* 的设备本机 IPv4，把接收原 socket 的 connect 目标改为 127.0.0.1；传入 socket、目标端口、读写路径和配对数据不变。Wi-Fi 仍按原地址连接。客户端 peer 校验按蜂窝/非蜂窝分别检查回环或原地址，并增加蜂窝回环结果日志。独立 mobile 进程已确认 loopback:62078 可完成 TCP 握手；有效 lockdown plist、动态服务端口、Health Check 和签名续期尚未验证。本机 SDKROOT 缺失，候选无法本地编译，尚未推送或发布。
+
 工作区保留 external 类型，入口 apelin/build.sh。本机通过 apelin_project_build 构建；用户指定的 GitHub Actions 云构建通过 .github/workflows/build.yml 调用同一脚本，使用 macOS Xcode SDK，分别输出 roothide 与 rootless 的 deb 和 SHA-256 校验文件。推送 main 或手动运行工作流即可构建，在 Actions 对应运行的 Artifacts 下载。云端包不属于 Apelin 本机构建产物，需用户通过包管理器安装。
 编译需注册的兼容工具链与 SDK，脚本使用构建提供的 SDKROOT、APELIN_* 变量，不持久化 bootstrap 实际路径。
 roothide 与 rootless 均编译 arm64 与 arm64e 后合并，并在签名前校验两种切片；设置 bundle 通过 Vendor 的最小 Preferences 声明链接。
